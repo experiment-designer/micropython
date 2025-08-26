@@ -365,6 +365,15 @@ static mp_uint_t poll_set_poll_until_ready_or_timeout(poll_set_t *poll_set, size
         }
 
         // Call system poll for those objects that have a file descriptor.
+        // To allow port-level event hooks (e.g. dupterm_notify via socket opt 20)
+        // to run regularly even when a large timeout is requested, optionally
+        // slice the blocking time into smaller chunks.
+        #ifdef MICROPY_MODSELECT_POLL_SLICE_MS
+        if (t < 0 || t > MICROPY_MODSELECT_POLL_SLICE_MS) {
+            t = MICROPY_MODSELECT_POLL_SLICE_MS;
+        }
+        #endif
+
         int n_ready = poll(poll_set->pollfds, poll_set->max_used, t);
 
         MP_THREAD_GIL_ENTER();

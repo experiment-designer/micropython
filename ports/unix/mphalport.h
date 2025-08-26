@@ -47,6 +47,12 @@
         MP_THREAD_GIL_ENTER(); \
     } while (0)
 
+#include "py/ringbuf.h"
+
+// Optional stdin ring buffer to support os.dupterm_notify()-style input
+// (used by WebREPL and other async input sources).
+extern ringbuf_t stdin_ringbuf;
+
 void mp_hal_set_interrupt_char(char c);
 
 #define mp_hal_stdio_poll unused // this is not implemented, nor needed

@@ -235,3 +235,45 @@ static inline unsigned long mp_random_seed_init(void) {
 #ifndef MICROPY_PY_BLUETOOTH_ENABLE_L2CAP_CHANNELS
 #define MICROPY_PY_BLUETOOTH_ENABLE_L2CAP_CHANNELS (MICROPY_BLUETOOTH_NIMBLE)
 #endif
+
+// Enable socket event callbacks like ESP32 (SOL_SOCKET, opt=20)
+#ifndef MICROPY_PY_SOCKET_EVENTS
+#define MICROPY_PY_SOCKET_EVENTS (1)
+#endif
+
+// Provide a port-level internal event hook that also polls socket events.
+// mp_event_handle_nowait() will invoke this on each poll cycle.
+#define MICROPY_INTERNAL_EVENT_HOOK do { extern void mp_unix_socket_events_handler(void); mp_unix_socket_events_handler(); } while (0)
+
+// Run pending scheduled tasks regularly in the VM loop.
+#define MICROPY_VM_HOOK_COUNT (10)
+#define MICROPY_VM_HOOK_INIT static unsigned vm_hook_divisor = MICROPY_VM_HOOK_COUNT;
+#define MICROPY_VM_HOOK_POLL if (--vm_hook_divisor == 0) { \
+        vm_hook_divisor = MICROPY_VM_HOOK_COUNT; \
+        extern void mp_event_handle_nowait(void); \
+        mp_event_handle_nowait(); \
+}
+#define MICROPY_VM_HOOK_LOOP MICROPY_VM_HOOK_POLL
+#define MICROPY_VM_HOOK_RETURN MICROPY_VM_HOOK_POLL
+
+
+// Enable os.dupterm_notify for async input injection (WebREPL)
+#ifndef MICROPY_PY_OS_DUPTERM
+#define MICROPY_PY_OS_DUPTERM (2)
+#endif
+#ifndef MICROPY_PY_OS_DUPTERM_NOTIFY
+#define MICROPY_PY_OS_DUPTERM_NOTIFY (1)
+#endif
+
+#ifndef MICROPY_KBD_EXCEPTION
+#define MICROPY_KBD_EXCEPTION (1)
+#endif
+
+#ifndef MICROPY_PY_WEBREPL
+#define MICROPY_PY_WEBREPL (1)
+#endif
+
+// Ensure select.poll slices its wait time to keep event hooks responsive.
+#ifndef MICROPY_MODSELECT_POLL_SLICE_MS
+#define MICROPY_MODSELECT_POLL_SLICE_MS (20)
+#endif

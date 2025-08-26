@@ -35,6 +35,7 @@
 #include "py/mpthread.h"
 #include "py/runtime.h"
 #include "extmod/misc.h"
+#include "py/ringbuf.h"
 
 #if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
 #if __GLIBC_PREREQ(2, 25)
@@ -45,6 +46,9 @@
 
 #ifndef _WIN32
 #include <signal.h>
+
+// Provide interrupt char variable for dupterm notify handling
+int mp_interrupt_char = -1;
 
 static void sighandler(int signum) {
     if (signum == SIGINT) {
@@ -74,6 +78,7 @@ static void sighandler(int signum) {
 
 void mp_hal_set_interrupt_char(char c) {
     // configure terminal settings to (not) let ctrl-C through
+    mp_interrupt_char = c;
     if (c == CHAR_CTRL_C) {
         #ifndef _WIN32
         // enable signal handler
@@ -121,6 +126,12 @@ void mp_hal_stdio_mode_orig(void) {
 
 #endif
 
+// Provide a stdin ring buffer used by os.dupterm_notify to inject
+// incoming characters from non-blocking sources (e.g., WebREPL).
+// Size kept modest; adjust if needed.
+static uint8_t stdin_ringbuf_array[512];
+ringbuf_t stdin_ringbuf = { stdin_ringbuf_array, sizeof(stdin_ringbuf_array), 0, 0 };
+
 #if MICROPY_PY_OS_DUPTERM
 static int call_dupterm_read(size_t idx) {
     nlr_buf_t nlr;
@@ -155,6 +166,17 @@ static int call_dupterm_read(size_t idx) {
 #endif
 
 int mp_hal_stdin_rx_chr(void) {
+    // First serve any bytes injected via os.dupterm_notify into stdin_ringbuf
+    extern ringbuf_t stdin_ringbuf;
+    if (stdin_ringbuf.buf != NULL) {
+        int rc = ringbuf_get(&stdin_ringbuf);
+        if (rc >= 0) {
+            if (rc == '\n') {
+                rc = '\r';
+            }
+            return rc;
+        }
+    }
     #if MICROPY_PY_OS_DUPTERM
     // TODO only support dupterm one slot at the moment
     if (MP_STATE_VM(dupterm_objs[0]) != MP_OBJ_NULL) {

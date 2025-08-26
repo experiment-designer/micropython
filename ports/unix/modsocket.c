@@ -82,29 +82,24 @@ const mp_obj_type_t mp_type_socket;
 // --- Optional readability-callback support (SOL_SOCKET, opt 20) ---
 #define SO_CALLBACK_READ 20
 
-static volatile int opt20_thread_started = 0;
-static mp_thread_mutex_t opt20_mutex;
+// Keep a simple single-linked list of sockets registered for events.
 typedef struct _opt20_node_t { mp_obj_socket_t *sock; struct _opt20_node_t *next; } opt20_node_t;
-static opt20_node_t *opt20_list = NULL;
+static opt20_node_t *opt20_head = NULL;
 
 static void opt20_list_add(mp_obj_socket_t *s) {
-    mp_thread_mutex_lock(&opt20_mutex, 1);
-    for (opt20_node_t *n = opt20_list; n; n = n->next) {
+    for (opt20_node_t *n = opt20_head; n; n = n->next) {
         if (n->sock == s) {
-            mp_thread_mutex_unlock(&opt20_mutex);
             return;
         }
     }
     opt20_node_t *n = m_new_obj(opt20_node_t);
     n->sock = s;
-    n->next = opt20_list;
-    opt20_list = n;
-    mp_thread_mutex_unlock(&opt20_mutex);
+    n->next = opt20_head;
+    opt20_head = n;
 }
 
 static void opt20_list_remove(mp_obj_socket_t *s) {
-    mp_thread_mutex_lock(&opt20_mutex, 1);
-    opt20_node_t **pp = &opt20_list;
+    opt20_node_t **pp = &opt20_head;
     while (*pp) {
         if ((*pp)->sock == s) {
             opt20_node_t *t = *pp;
@@ -114,60 +109,47 @@ static void opt20_list_remove(mp_obj_socket_t *s) {
         }
         pp = &(*pp)->next;
     }
-    mp_thread_mutex_unlock(&opt20_mutex);
 }
 
-static void *opt20_watcher(void *arg) {
-    (void)arg;
-    for (;;) {
-        int count = 0;
-        mp_thread_mutex_lock(&opt20_mutex, 1);
-        for (opt20_node_t *n = opt20_list; n; n = n->next) {
-            if (n->sock != NULL && n->sock->cb20 != MP_OBJ_NULL) {
-                count++;
-            }
+// Poll registered sockets and call their callbacks if readable.
+// Called from the VM event hook (same-thread, safe to run Python).
+void mp_unix_socket_events_handler(void) {
+    if (opt20_head == NULL) {
+        return;
+    }
+
+    // Build poll list
+    struct pollfd pfds[64];
+    mp_obj_socket_t *socks[64];
+    int i = 0;
+    for (opt20_node_t *n = opt20_head; n && i < (int)MP_ARRAY_SIZE(pfds); n = n->next) {
+        if (n->sock != NULL && n->sock->cb20 != MP_OBJ_NULL) {
+            pfds[i].fd = n->sock->fd;
+            pfds[i].events = POLLIN;
+            pfds[i].revents = 0;
+            socks[i] = n->sock;
+            ++i;
         }
-        struct pollfd pfds[64];
-        mp_obj_socket_t *socks[64];
-        if (count > 64) {
-            count = 64;
-        }
-        int i = 0;
-        for (opt20_node_t *n = opt20_list; n && i < count; n = n->next) {
-            if (n->sock != NULL && n->sock->cb20 != MP_OBJ_NULL) {
-                pfds[i].fd = n->sock->fd;
-                pfds[i].events = POLLIN;
-                pfds[i].revents = 0;
-                socks[i] = n->sock;
-                i++;
-            }
-        }
-        mp_thread_mutex_unlock(&opt20_mutex);
-        // Debug: indicate watcher activity when there are sockets
-        // printf can be noisy; keep it minimal when active
-        // if (i > 0) { write(1, ".", 1); }
-        if (i == 0) {
-            usleep(5000);
-            continue;
-        }
-        int r = poll(pfds, i, 50);
-        if (r <= 0) {
-            continue;
-        }
-        for (int j = 0; j < i; ++j) {
-            if (pfds[j].revents & (POLLIN | POLLERR | POLLHUP)) {
-                mp_obj_socket_t *s = socks[j];
-                if (s != NULL && s->cb20 != MP_OBJ_NULL) {
-                    // write(1, "!", 1);
-                    MP_THREAD_GIL_ENTER();
-                    // Call callback directly under GIL in watcher thread
-                    mp_call_function_1(s->cb20, MP_OBJ_FROM_PTR(s));
-                    MP_THREAD_GIL_EXIT();
-                }
+    }
+    if (i == 0) {
+        return;
+    }
+
+    struct timeval tv = {0, 0};
+    (void)tv;
+    int r = poll(pfds, i, 0); // non-blocking poll
+    if (r <= 0) {
+        return;
+    }
+    // Call callbacks directly, protected against exceptions
+    for (int j = 0; j < i; ++j) {
+        if (pfds[j].revents & (POLLIN | POLLERR | POLLHUP)) {
+            mp_obj_socket_t *s = socks[j];
+            if (s != NULL && s->cb20 != MP_OBJ_NULL) {
+                mp_call_function_1_protected(s->cb20, MP_OBJ_FROM_PTR(s));
             }
         }
     }
-    return NULL;
 }
 
 // Helper functions
@@ -482,12 +464,6 @@ static mp_obj_t socket_setsockopt(size_t n_args, const mp_obj_t *args) {
             mp_raise_TypeError(MP_ERROR_TEXT("callback required"));
         }
         self->cb20 = cb;
-        if (!opt20_thread_started) {
-            opt20_thread_started = 1;
-            mp_thread_mutex_init(&opt20_mutex);
-            size_t sz = 8192; // small stack is sufficient
-            mp_thread_create(opt20_watcher, NULL, &sz);
-        }
         opt20_list_add(self);
         return mp_const_none;
     }
