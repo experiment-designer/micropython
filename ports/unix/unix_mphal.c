@@ -207,13 +207,35 @@ main_term:;
 }
 
 mp_uint_t mp_hal_stdout_tx_strn(const char *str, size_t len) {
+    // Write to host stdout as-is for a native-looking unix REPL.
     ssize_t ret;
     MP_HAL_RETRY_SYSCALL(ret, write(STDOUT_FILENO, str, len), {});
     mp_uint_t written = ret < 0 ? 0 : ret;
-    int dupterm_res = mp_os_dupterm_tx_strn(str, len);
-    if (dupterm_res >= 0) {
-        written = MIN((mp_uint_t)dupterm_res, written);
+
+    // For dupterm (e.g., WebREPL), normal terminals expect CRLF newlines.
+    // Convert "\n" to "\r\n" only for the dupterm path to avoid cosmetic
+    // spacing/glitching in the browser terminal.
+    const char *p = str;
+    size_t rem = len;
+    while (rem > 0) {
+        const char *nl = memchr(p, '\n', rem);
+        if (nl == NULL) {
+            // No more newlines; write the rest.
+            (void)mp_os_dupterm_tx_strn(p, rem);
+            break;
+        }
+        size_t seg = (size_t)(nl - p);
+        if (seg) {
+            (void)mp_os_dupterm_tx_strn(p, seg);
+        }
+        // Write CRLF for each newline.
+        const char crlf[2] = {'\r', '\n'};
+        (void)mp_os_dupterm_tx_strn(crlf, 2);
+        size_t used = seg + 1;
+        p += used;
+        rem -= used;
     }
+
     return written;
 }
 
